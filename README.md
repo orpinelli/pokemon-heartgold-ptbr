@@ -49,6 +49,27 @@ O resultado fica em `build/`, com MD5 `d21284d9dab7cd2f90b5173beaa30106`.
 - Os comandos dentro das frases (nomes, números, cores, pausas) são preservados.
 - O novo banco de textos vai para o espaço vazio no fim do cartucho; o resto não muda de lugar.
 
+## Mod opcional
+
+`mod/mod.py` altera as regras do jogo já traduzido:
+
+- 30% mais experiência, inteira para cada Pokémon da equipe;
+- evoluções por troca também acontecem por nível;
+- captura e pesca mais fáceis;
+- TMs não se gastam, e HMs podem ser esquecidos e usados no mapa sem que o Pokémon os aprenda;
+- Pokémon selvagens acompanham o nível da equipe;
+- R abre o mapa, e L usa o segundo item registrado;
+- no Pokéathlon, Pedra da Folha à venda todos os dias e pontos em dobro.
+
+Requisitos: Python 3, `gcc` e os pacotes `ndspy` e `keystone-engine`.
+
+```sh
+python3 mod/mod.py "build/Pokemon - HeartGold Version (PT-BR).nds" "Pokemon - HeartGold Mod (PT-BR).nds"
+```
+
+O piloto automático do Pokéathlon e o mapa sempre visível fazem parte do
+[Fliperama](https://github.com/orpinelli/fliperama), não do jogo.
+
 ## Situação
 
 Testado no DeSmuME do título até a casa do jogador, com menu e bolsa, sem travamentos.

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Aplica o mod ao Pokémon HeartGold (USA) já traduzido.  uso: mod.py entrada.nds saida.nds"""
+import struct, sys
+import ndspy.rom, ndspy.narc, ndspy.code
+from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB
+EXP, CAPTURA, PESCA = (15, 70), (6, 50), 171   # x1,3 (sobre a divisão por 7), x1,2 (sobre 10), x2/3 no sorteio
+MAIS = 102  # captura: +40 pontos percentuais (102 de 255) na chance final
+ks = Ks(KS_ARCH_ARM, KS_MODE_THUMB)
+def asm(t, a): return bytes(ks.asm(t, a)[0])
+
+def bl(de, para):
+    o = para - (de + 4); assert -0x400000 <= o < 0x400000 and not o & 1
+    return struct.pack('<HH', 0xF000 | (o >> 12 & 0x7FF), 0xF800 | (o >> 1 & 0x7FF))
+def blx(de, para):  # destino em ARM
+    o = para - ((de + 4) & ~3); assert -0x400000 <= o < 0x400000 and not o & 3
+    return struct.pack('<HH', 0xF000 | (o >> 12 & 0x7FF), 0xE800 | (o >> 1 & 0x7FE))
+
+r = ndspy.rom.NintendoDSRom.fromFile(sys.argv[1])
+assert r.idCode == b'IPKE'
+a9, ov = r.loadArm9(), r.loadArm9Overlays([1, 2, 8, 12, 96])
+princ, itcm = a9.sections[0], a9.sections[1]
+assert itcm.ramAddress == 0x1FF8000 and len(itcm.data) == 0x620
+SDIV, UDIV = 0x20F2998, 0x20F2BA4
+NIVEL_MON = 161  # MON_DATA_LEVEL
+GSYS_NOVAS = 0x21D110C + 0x3C
+# as rotinas novas ficam no fim da memória rápida (ITCM), que o jogo não usa
+buf = bytearray(itcm.data); fim = {}
+CONDS = {'beq': 0xD000, 'bne': 0xD100, 'bhs': 0xD200, 'blo': 0xD300, 'bhi': 0xD800, 'bls': 0xD900, 'bge': 0xDA00, 'blt': 0xDB00}
+def monta(ini, partes):
+    """partes: texto asm ou ('bl',destino) ('blx',endereço) (':',rótulo) ('lit',(reg,rótulo)) ('w',(rótulo,valor)) (desvio,rótulo)"""
+    rot = {}
+    for passo in (0, 1):
+        o = bytearray()
+        for p in partes:
+            a = ini + len(o)
+            if not isinstance(p, tuple): o += asm(p, a); continue
+            k, v = p
+            if k == ':': rot[v] = a
+            elif k == 'bl': o += bl(a, v if isinstance(v, int) else fim[v] if v in fim else rot.get(v, a))
+            elif k == 'blx': o += blx(a, v)
+            elif k == 'lit':
+                rn, l = v; d = rot.get(l, (a + 4) & ~3) - ((a + 4) & ~3); assert 0 <= d < 1024 and d % 4 == 0
+                o += struct.pack('<H', 0x4800 | rn << 8 | d >> 2)
+            elif k == 'w':
+                if a % 4: o += b'\xc0\x46'; a += 2
+                rot[v[0]] = a; o += struct.pack('<I', v[1])
+            else:
+                d = rot.get(v, a + 4) - (a + 4)
+                o += struct.pack('<H', (0xE000 | d >> 1 & 0x7FF) if k == 'b' else CONDS[k] | d >> 1 & 0xFF)
+    return o
+def poe(nome, partes):
+    while len(buf) % 4: buf.append(0)
+    fim[nome] = 0x1FF8000 + len(buf); buf.extend(monta(fim[nome], partes))
+poe('exp', [f'movs r1,#{EXP[0]}; muls r0,r1; movs r1,#{EXP[1]}', ('lit', (3, 'd')), 'bx r3', ('w', ('d', SDIV))])
+poe('captura', [f'movs r1,#{CAPTURA[0]}; muls r0,r1; movs r1,#{CAPTURA[1]}', ('lit', (3, 'd')), 'bx r3', ('w', ('d', UDIV))])
+poe('pesca', ['push {r3,lr}', ('blx', SDIV), f'lsls r1,r1,#1; movs r2,#{PESCA}; muls r1,r2; lsrs r1,r1,#9; pop {{r3,pc}}'])
+# r0 = golpe, r1 = argumentos do menu; "sim" faz o jogo não gastar o item
+poe('tm', ['ldrh r2,[r1,#0x28]; movs r3,#0xA4; lsls r3,r3,#1; subs r2,r2,r3; cmp r2,#91', ('bhi', 'nao'), 'movs r0,#1; bx lr',
+           (':', 'nao'), ('lit', (3, 'd')), 'bx r3', ('w', ('d', 0x2078024 | 1))])
+poe('abremapa', ['movs r1,#1', ('lit', (3, 'd')), 'bx r3', ('w', ('d', 0x203EAB0 | 1))])
+poe('campo', ['push {r4,r5,r6,lr}; movs r4,r0; movs r5,r1', ('bl', 0x21E6AF4), 'cmp r0,#0', ('bne', 'sai'),
+    # parado ou no fim do passo, e R recém-apertado
+    'ldrh r1,[r4]; movs r2,#1; lsls r2,r2,#8; tst r1,r2', ('beq', 'zero'),
+    ('lit', (1, 'g')), 'ldr r1,[r1]; tst r1,r2', ('beq', 'zero'),
+    'movs r0,r5; movs r1,#3', ('bl', 0x203C3CC), 'cmp r0,#0', ('beq', 'zero'),       # tem o Pokégear
+    'movs r0,r5', ('bl', 0x2067584), 'cmp r0,#0', ('bne', 'zero'),                    # Battle Tower
+    'ldr r0,[r5,#0xc]', ('bl', 0x20503D0), 'movs r6,r0', ('bl', 0x20668A0), 'cmp r0,#0', ('bne', 'zero'),  # Pal Park
+    'movs r0,r6', ('bl', 0x2066870), 'cmp r0,#0', ('bne', 'zero'),                    # concurso de insetos
+    'movs r0,r5', ('bl', 0x21F6B10), 'cmp r0,#1', ('bne', 'zero'),
+    'movs r0,#0xb; movs r1,#0x28', ('bl', 0x201AA8C), 'movs r4,r0; movs r1,#0; movs r2,#0x28', ('blx', 0x20E5B44),
+    'str r5,[r4]; movs r0,r4', ('lit', (1, 'm')), 'movs r2,#0', ('bl', 0x20658B8), 'movs r0,#2', ('b', 'sai'),
+    (':', 'zero'), 'movs r0,#0', (':', 'sai'), 'pop {r4,r5,r6,pc}',
+    ('w', ('g', GSYS_NOVAS)), ('w', ('m', fim['abremapa'] | 1))])
+# Pokémon selvagens acompanham a equipe: nível entre 50% e pouco mais de 60% do mais forte dela,
+# e nunca abaixo do nível original. Para 40: de 20 a 25. Entra no lugar da criação do selvagem.
+poe('nivel', ['push {r0,r1,r2,r3,r4,r5,r6,lr}', ('bl', 0x20272B0), ('bl', 0x2074904), 'movs r4,r0; movs r5,#0; movs r6,#0',
+    (':', 'l'), 'movs r0,r4', ('bl', 0x2074640), 'cmp r5,r0', ('bge', 'f'), 'movs r0,r4; movs r1,r5', ('bl', 0x2074644),
+    f'movs r1,#{NIVEL_MON}; movs r2,#0', ('bl', 0x206E540), 'cmp r0,r6', ('bls', 'p'), 'movs r6,r0', (':', 'p'), 'adds r5,r5,#1', ('b', 'l'),
+    (':', 'f'), ('bl', 0x201FD44), 'lsrs r1,r6,#3; adds r1,r1,#1', ('blx', UDIV), 'lsrs r6,r6,#1; adds r6,r6,r1; ldr r0,[sp,#4]; cmp r6,r0', ('bls', 'k'), 'str r6,[sp,#4]',
+    (':', 'k'), 'ldr r0,[sp,#0x1c]; mov lr,r0', ('lit', (0, 'c')), 'mov r12,r0; pop {r0,r1,r2,r3,r4,r5,r6}; add sp,#4; bx r12', ('w', ('c', 0x2247A18 | 1))])
+# L usa o segundo item registrado, como o Y usa o primeiro. Vale o mesmo que tocar no ícone dele:
+# põe 10 no "último toque do menu". Na pilha de quem chama: botões novos e se a mochila está liberada.
+poe('segundo', ['push {r3,lr}; ldr r1,[sp,#8]; movs r0,#2; lsls r0,r0,#8; tst r1,r0', ('beq', 'f'), 'ldr r0,[sp,#0xc]; cmp r0,#0', ('beq', 'f'),
+    'movs r0,r4', ('bl', 0x21F6B10), 'cmp r0,#1', ('bne', 'f'), 'movs r1,#10; movs r0,r4; adds r0,#0xd0; strh r1,[r0]',
+    (':', 'f'), 'movs r0,r4; adds r0,#0xd0; pop {r3,pc}'])
+itcm.data = bytes(buf)
+
+def troca(sec, base, end, antes, rotina):
+    d = bytearray(sec.data); i = end - base
+    assert d[i:i + 4].hex() == antes, (hex(end), d[i:i + 4].hex())
+    d[i:i + 4] = bl(end, fim[rotina]); sec.data = bytes(d)
+troca(princ, 0x2000000, 0x203E270, 'a8f140fc', 'campo')
+troca(princ, 0x2000000, 0x20825A0, 'f5f740fd', 'tm')
+troca(ov[1], ov[1].ramAddress, 0x21E6992, '201cd030', 'segundo')
+troca(ov[2], ov[2].ramAddress, 0x2246FC8, 'abf6e6ec', 'pesca')
+troca(ov[2], ov[2].ramAddress, 0x2247D96, 'fff73ffe', 'nivel')
+troca(ov[12], ov[12].ramAddress, 0x223E792, 'b4f602e9', 'exp')
+troca(ov[12], ov[12].ramAddress, 0x2247564, 'abf61eeb', 'captura')
+# Golpes de HM podem ser esquecidos como qualquer outro: na mochila, ao subir de nível e na batalha.
+# O golpe de campo continua valendo sem estar aprendido, e o HM não se gasta.
+def poebytes(sec, base, end, antes, depois):
+    d = bytearray(sec.data); i = end - base; antes, depois = bytes.fromhex(antes), bytes.fromhex(depois)
+    assert d[i:i + len(antes)] == antes and len(antes) == len(depois), hex(end); d[i:i + len(depois)] = depois; sec.data = bytes(d)
+poebytes(princ, 0x2000000, 0x20890A8, 'eef7bcff', '0020c046')  # movs r0,#0; nop
+poebytes(princ, 0x2000000, 0x208917A, 'eef753ff', '0020c046')
+poebytes(ov[8], ov[8].ramAddress, 0x221DB72, '014b1847', '00207047')  # movs r0,#0; bx lr
+# Pokéathlon: a Pedra da Folha (item 85, 2500 pontos) à venda todos os dias. Nos dias em que ela não
+# estava na lista, entra no lugar do terceiro apricorn; a quantidade de prêmios não muda.
+APRICORNS = range(485, 492)
+def pedra(tabela):
+    i = tabela - 0x2000000 + 8; d = bytearray(princ.data); item, preco = struct.unpack_from('<HH', d, i)
+    assert item in APRICORNS and preco == 200, (hex(tabela), item, preco)
+    n = i - 8; itens = []
+    while struct.unpack_from('<H', d, n)[0] != 0xFFFF: itens.append(struct.unpack_from('<H', d, n)[0]); n += 4
+    assert 85 not in itens; struct.pack_into('<HH', d, i, 85, 2500); princ.data = bytes(d)
+for t in (0x20FBC82, 0x20FBCD6, 0x20FBCF2, 0x20FBD2A, 0x20FBD46, 0x20FBD62, 0x20FBDB6, 0x20FBDEA, 0x20FBE52, 0x20FBEBA): pedra(t)
+# Pontos de Atleta em dobro. O jogo já dobra o prêmio num caso especial; agora dobra sempre.
+i96 = 0x21E7780 - 8 - ov[96].ramAddress
+d = bytearray(ov[96].data); j = d.index(bytes.fromhex('0a28'), i96); assert j - i96 < 16 and d[j + 3] == 0xD1, d[i96:i96 + 24].hex()
+d[j + 2:j + 4] = b'\xc0\x46'; ov[96].data = bytes(d); print('dobro em', hex(ov[96].ramAddress + j + 2))
+# O código é comprimido com a melhor divisão possível e ajustado ao tamanho de sempre.
+# Assim nenhum arquivo muda de lugar na ROM, e os saves instantâneos antigos continuam valendo.
+import ctypes, os, subprocess, tempfile, ndspy.codeCompression as cc
+def comprime(dados, alvo, livre=0x4000):
+    """livre: começo que nunca é comprimido. O resultado tem exatamente `alvo` bytes."""
+    aqui = os.path.dirname(os.path.abspath(__file__)); so = os.path.join(tempfile.gettempdir(), 'blz_mod.so')
+    subprocess.run(['gcc', '-O3', '-shared', '-fPIC', '-o', so, os.path.join(aqui, 'blz.c')], check=True)
+    seguro, dados = dados[:livre], dados[livre:]; inv = bytes(reversed(dados)); n = len(inv)
+    tam, dist = ctypes.create_string_buffer(n), (ctypes.c_uint16 * n)(); ctypes.CDLL(so).blz(inv, n, tam, dist); tam = tam.raw
+    sai, i, menor, melhor = bytearray(), 0, 1 << 30, None
+    while i < n:
+        m = len(sai); sai.append(0)
+        for k in range(8):
+            if i >= n: break
+            if tam[i] > 1:
+                l, d = tam[i], dist[i] - 3; sai[m] |= 0x80 >> k; sai += bytes(((l - 3) << 4 | d >> 8, d & 255)); i += l
+            else: sai.append(inv[i]); i += 1
+        # cortar aqui: o resto fica sem compressão. A descompressão é no mesmo lugar da memória, e
+        # só é segura se a folga nunca tiver sido menor antes deste ponto.
+        folga = len(sai) - i; total = (livre + n - i + len(sai) + 3 & ~3) + 8
+        if folga <= menor:
+            menor = folga
+            if total <= alvo and melhor is None: melhor = (i, len(sai))
+    assert melhor, 'não coube'
+    i, c = melhor; o = bytearray(seguro + dados[:n - i]) + bytes(reversed(sai[:c])); cab = 8
+    while len(o) + 8 < alvo: o.append(0xFF); cab += 1
+    assert cab < 255 and len(o) + 8 == alvo and alvo % 4 == 0
+    o += struct.pack('<II', c + cab | cab << 24, livre + n - len(o) - 8)
+    return bytes(o)
+
+# Golpes de campo sem aprender: vale ter o TM/HM na mochila e, na equipe, alguém capaz de aprendê-lo.
+# As rotinas novas ocupam o lugar das originais, que eram bem mais longas; nada muda de lugar.
+GMD, TEM, COMPAT, QTD, MON = 0x206E540, 0x2071754, 0x207224C, 0x2074640, 0x2074644
+LER, PONT, VAR, EQUIPE = 0x203FE2C, 0x2040374, 0x20403AC, 0x2074904
+def regiao(ini, ate, partes_por_nome):
+    d = bytearray(princ.data); a = ini
+    for nome, partes in partes_por_nome:
+        a = (a + 3) & ~3; fim[nome] = a; o = monta(a, partes); d[a - 0x2000000:a - 0x2000000 + len(o)] = o; a += len(o)
+    assert a <= ate, (hex(a), hex(ate)); d[a - 0x2000000:ate - 0x2000000] = bytes(ate - a); princ.data = bytes(d)
+fim['procura'] = 0x20542E8
+regiao(0x204D328, 0x204D3CC, [
+ # ScrCmd_MonHasMove(ctx): igual à original, usando a rotina que já existe
+ ('scr_tem', ['push {r3,r4,r5,r6,r7,lr}; movs r4,r0; adds r4,#0x80; ldr r4,[r4]; movs r7,r0', ('bl', LER), 'movs r1,r0; movs r0,r4', ('bl', PONT), 'movs r5,r0; movs r0,r7', ('bl', LER),
+   'movs r1,r0; movs r0,r4', ('bl', VAR), 'movs r6,r0; movs r0,r7', ('bl', LER), 'movs r1,r0; movs r0,r4', ('bl', VAR), 'movs r7,r0; ldr r0,[r4,#0xc]', ('bl', EQUIPE), 'movs r1,r7', ('bl', MON),
+   'movs r7,r0; movs r0,#0; strh r0,[r5]; movs r0,r7; movs r1,#0x4c; movs r2,#0', ('bl', GMD), 'cmp r0,#0', ('bne', 'f'), 'movs r0,r7; movs r1,r6', ('bl', TEM), 'strh r0,[r5]', (':', 'f'), 'movs r0,#0; pop {r3,r4,r5,r6,r7,pc}']),
+ # r0 = golpe -> número do TM/HM dele, se estiver na mochila; senão 0xff
+ ('tmdo', ['push {r4,lr}; movs r4,#0', ('lit', (1, 't')), (':', 'l'), 'ldrh r2,[r1]; cmp r2,r0', ('beq', 'a'), 'adds r1,r1,#2; adds r4,r4,#1; cmp r4,#100', ('blo', 'l'), (':', 'n'), 'movs r0,#0xff; pop {r4,pc}',
+   (':', 'a'), ('bl', 0x20272B0), ('bl', 0x207879C), 'movs r1,#0xa4; lsls r1,r1,#1; adds r1,r1,r4; movs r2,#0xb', ('bl', 0x2078550), 'cmp r0,#0', ('beq', 'n'), 'movs r0,r4; pop {r4,pc}', ('w', ('t', 0x21000CC))]),
+])
+regiao(0x204D3CC, 0x204D48C, [
+ # ScrCmd_GetPartySlotWithMove(ctx)
+ ('scr_quem', ['push {r3,r4,r5,r6,r7,lr}; movs r4,r0; adds r4,#0x80; ldr r4,[r4]; movs r7,r0', ('bl', LER), 'movs r1,r0; movs r0,r4', ('bl', PONT), 'movs r5,r0; movs r0,r7', ('bl', LER),
+   'movs r1,r0; movs r0,r4', ('bl', VAR), 'movs r6,r0; ldr r0,[r4,#0xc]', ('bl', EQUIPE), 'movs r1,r6', ('bl', 'procura'), 'cmp r0,#0xff', ('bne', 'g'), 'movs r0,#6', (':', 'g'), 'strh r0,[r5]; movs r0,#0; pop {r3,r4,r5,r6,r7,pc}']),
+ # menu da equipe: GetMonData(mon, 0x36+i). De 4 em diante, Voar, Clarão e Cavar por TM/HM. r4 = quantos já entraram
+ ('menu', ['push {r3,r5,r6,r7,lr}; movs r5,r0; movs r6,r1; subs r6,#0x3a', ('bge', 'x'), ('bl', GMD), 'cmp r0,#0', ('bne', 's'), (':', 'nada'), 'movs r0,#1', (':', 's'), 'pop {r3,r5,r6,r7,pc}',
+   (':', 'x'), 'cmp r4,#4', ('bhs', 'nada'), ('lit', (0, 'g')), 'lsls r6,r6,#3; lsrs r0,r6; lsls r0,r0,#24; lsrs r6,r0,#24; movs r0,r5; movs r1,r6', ('bl', TEM), 'cmp r0,#0', ('bne', 'nada'),
+   'movs r0,r6', ('bl', 'tmdo'), 'cmp r0,#0xff', ('beq', 'nada'), 'movs r1,r0; movs r0,r5', ('bl', COMPAT), 'cmp r0,#0', ('beq', 'nada'), 'movs r0,r6; pop {r3,r5,r6,r7,pc}', ('w', ('g', 19 | 148 << 8 | 91 << 16))]),
+])
+# GetIdxOfFirstPartyMonWithMove(equipe, golpe): primeiro quem sabe o golpe; depois quem poderia aprender
+regiao(0x20542E8, 0x2054356 + 2, [('procura', ['push {r3,r4,r5,r6,r7,lr}; movs r4,r0; movs r5,r1; movs r7,#0xff', (':', 'volta'), 'movs r6,#0',
+   (':', 'l'), 'movs r0,r4', ('bl', QTD), 'cmp r6,r0', ('bge', 'acabou'), 'movs r0,r4; movs r1,r6', ('bl', MON), 'str r0,[sp]; movs r1,r5; cmp r7,#0xff', ('bne', 'c'), ('bl', TEM), ('b', 'r'),
+   (':', 'c'), 'movs r1,r7', ('bl', COMPAT), (':', 'r'), 'cmp r0,#0', ('beq', 'p'), 'ldr r0,[sp]; movs r1,#0x4c; movs r2,#0', ('bl', GMD), 'cmp r0,#0', ('bne', 'p'), 'movs r0,r6; pop {r3,r4,r5,r6,r7,pc}',
+   (':', 'p'), 'adds r6,r6,#1', ('b', 'l'), (':', 'acabou'), 'movs r0,#0xff; cmp r7,r0', ('bne', 'fora'), 'movs r0,r5', ('bl', 'tmdo'), 'movs r7,r0; cmp r7,#0xff', ('bne', 'volta'), (':', 'fora'), 'pop {r3,r4,r5,r6,r7,pc}'])])
+troca(princ, 0x2000000, 0x207B14A, 'f3f7f9f9', 'menu')
+d = bytearray(princ.data); assert d[0x7B17E:0x7B180].hex() == '042e'; d[0x7B17E] = 7; princ.data = bytes(d)
+
+# Sorteio da captura, no lugar do original. A chance é a mesma conta do jogo (r1 de 255), mais MAIS.
+# O sorteio leva em conta o relógio do console: voltar um save no meio da batalha não repete o
+# resultado. Quando falha, a bola balança de 0 a 3 vezes.
+def captura(sec):
+    ini, fim_, d = 0x22475A0, 0x224760C, bytearray(sec.data); b = sec.ramAddress
+    T, K = 0x2247658, 0x224765C                         # constantes que só esse trecho usava
+    assert d[ini - b:ini - b + 4].hex() == 'ff2901d3' and d[T - b:T - b + 8].hex() == 'b0020004b8020004'
+    o = bytearray()
+    def p(x): o.extend(asm(x, ini + len(o)) if isinstance(x, str) else x)
+    def lit(rn, onde): a = ini + len(o); p(struct.pack('<H', 0x4800 | rn << 8 | (onde - ((a + 4) & ~3)) >> 2))
+    def desvio(cond, para): a = ini + len(o); v = (para - a - 4) >> 1; p(struct.pack('<H', {'b': 0xE000, 'bhs': 0xD200}[cond] | v & (0x7FF if cond == 'b' else 0xFF)))
+    GANHOU = ini + 40; FALHOU = ini + 44
+    p(f'adds r1,#{MAIS}; cmp r1,#0xff'); desvio('bhs', GANHOU)
+    p('movs r6,r1; movs r0,r7'); p(bl(ini + len(o), 0x223BD98)); lit(1, T); p('ldrh r1,[r1]'); lit(2, K)
+    p('muls r1,r2; lsrs r1,r1,#8; eors r0,r1; muls r0,r2; lsrs r1,r0,#15; eors r0,r1; muls r0,r2; lsrs r1,r0,#24; cmp r1,r6'); desvio('bhs', FALHOU)
+    assert ini + len(o) == GANHOU, len(o)
+    p('movs r5,#4'); desvio('b', 0x2247618)
+    p('lsls r5,r0,#8; lsrs r5,r5,#30'); desvio('b', fim_)
+    o.extend(bytes(fim_ - ini - len(o)))
+    d[ini - b:fim_ - b] = o; d[T - b:T - b + 8] = struct.pack('<II', 0x4000100, 0x9E3779B1); sec.data = bytes(d)
+captura(ov[12])
+
+# Experiência para a equipe inteira: cada um recebe o valor cheio, sem dividir, menos ovos e
+# desmaiados. Só quem está lutando mostra a mensagem; os outros avisam quando sobem de nível.
+def experiencia(sec):
+    d = bytearray(sec.data); b = sec.ramAddress
+    def poe12(ini, ate, partes):
+        o = monta(ini, partes); assert ini + len(o) <= ate, (hex(ini), len(o)); d[ini - b:ate - b] = o + bytes(ate - ini - len(o))
+    assert d[0x223E6DC - b:0x223E6E0 - b].hex() == '00200190' and d[0x223E79C - b:0x223E7A0 - b].hex() == '002920d0' and d[0x2245B3E - b:0x2245B42 - b].hex() == '0e980028'
+    poe12(0x223E6DC, 0x223E76A, ['movs r4,#0; movs r6,#0', (':', 'l'), 'movs r0,r7; movs r1,#0', ('bl', 0x223A7F4), ('bl', 0x2074640), 'cmp r4,r0', ('bge', 'f'),
+        'movs r0,r7; movs r1,#0; movs r2,r4', ('bl', 0x223A880), 'movs r1,#0x4c; movs r2,#0', ('bl', GMD), 'cmp r0,#0', ('bne', 'p'), 'movs r0,#1; lsls r0,r4; orrs r6,r0', (':', 'p'), 'adds r4,r4,#1', ('b', 'l'),
+        (':', 'f'), 'ldr r1,[r5,#0x74]; asrs r1,r1,#1; lsls r1,r1,#31; lsrs r1,r1,#29; adds r1,r5,r1; adds r1,#0xa4; ldr r0,[r1]; orrs r0,r6; str r0,[r1]', ('bl', 0x223E76A)])
+    fim['calada'] = 0x223E7B4
+    poe12(0x223E79C, 0x223E7B4, ['cmp r0,#0', ('bne', 'x'), 'movs r0,#1', (':', 'x'), 'adds r5,#0x9c; str r0,[r5]; movs r0,#0; str r0,[r5,#4]; add sp,#8; pop {r3,r4,r5,r6,r7,pc}'])
+    poe12(0x223E7B4, 0x223E808, ['ldr r0,[sp,#0x38]; cmp r0,#0', ('beq', 'v'), 'ldr r1,[r4,#4]; adds r1,r1,r7', ('lit', (2, 's')), 'ldrb r1,[r1,r2]; cmp r1,r5', ('bne', 'q'), 'movs r1,#1', (':', 'v'), 'bx lr',
+        (':', 'q'), ('lit', (1, 'n')), 'bx r1', ('w', ('s', 0x219C)), ('w', ('n', 0x2245BCD))])
+    d[0x2245B3E - b:0x2245B42 - b] = bl(0x2245B3E, fim['calada']); sec.data = bytes(d)
+experiencia(ov[12])
+ALVO = 0xBA3EC - (len(a9.save(compress=True)) - len(cc.compress(bytes(a9.save(compress=False)), True)))
+velha = cc.compress
+cc.compress = lambda d, isArm9=False: comprime(bytes(d), ALVO) if isArm9 else velha(d, isArm9)
+r.arm9 = a9.save(compress=True)
+cc.compress = velha
+assert len(r.arm9) <= 0xBA3EC and ndspy.code.MainCodeFile(r.arm9, 0x2000000, r.arm9CodeSettingsPointerAddress).sections[0].data[0x4000:] == princ.data[0x4000:]
+cc.compress = lambda d, isArm9=False: comprime(bytes(d), 29352, 0)
+r.files[ov[8].fileID] = ov[8].save(compress=True); cc.compress = lambda d, isArm9=False: comprime(bytes(d), 110500, 0)
+r.files[ov[1].fileID] = ov[1].save(compress=True); cc.compress = lambda d, isArm9=False: comprime(bytes(d), 42964, 0)
+r.files[ov[2].fileID] = ov[2].save(compress=True); cc.compress = lambda d, isArm9=False: comprime(bytes(d), 162464, 0)
+r.files[ov[12].fileID] = ov[12].save(compress=True)
+T96 = len(r.files[ov[96].fileID])
+cc.compress = lambda d, isArm9=False: comprime(bytes(d), T96, 0)
+r.files[ov[96].fileID] = ov[96].save(compress=ov[96].compressed)
+cc.compress = velha
+todos = r.loadArm9Overlays()
+todos.update(ov)
+r.arm9OverlayTable = ndspy.code.saveOverlayTable(todos)
+
+# evolução por troca -> por nível (a troca continua valendo)
+NIVEL, ITEM_DIA, ITEM_NOITE, MACHO, FEMEA, TROCA, TROCA_ITEM = 4, 18, 19, 22, 23, 5, 6
+E = {61: [(NIVEL, 36, 186)], 64: [(NIVEL, 36, 65)], 67: [(NIVEL, 36, 68)], 75: [(NIVEL, 36, 76)], 93: [(NIVEL, 36, 94)],
+     95: [(NIVEL, 36, 208)], 112: [(NIVEL, 50, 464)], 117: [(NIVEL, 45, 230)], 123: [(NIVEL, 40, 212)], 125: [(NIVEL, 42, 466)],
+     126: [(NIVEL, 42, 467)], 137: [(NIVEL, 30, 233)], 233: [(NIVEL, 45, 474)], 356: [(NIVEL, 48, 477)],
+     366: [(MACHO, 30, 367), (FEMEA, 30, 368)],
+     79: 'slowpoke'}
+i = r.filenames.idOf('a/0/3/4'); n = ndspy.narc.NARC(r.files[i]); vistos = set()
+for sp, dados in enumerate(n.files):
+    e = [struct.unpack_from('<HHH', dados, 6 * k) for k in range(7)]
+    if any(m in (TROCA, TROCA_ITEM) for m, _, _ in e): vistos.add(sp)
+    if sp not in E: continue
+    atuais = [x for x in e if x[0]]
+    if sp == 79:  # Slowbro já é no 37; com a King's Rock (221) segurada, vira Slowking a partir do próximo nível
+        novas = [(ITEM_DIA, 221, 199), (ITEM_NOITE, 221, 199)] + atuais
+    else:
+        for _, _, alvo in E[sp]: assert alvo in [x[2] for x in atuais], (sp, atuais)
+        novas = atuais + E[sp]
+    assert len(novas) <= 7
+    novas += [(0, 0, 0)] * (7 - len(novas))
+    n.files[sp] = b''.join(struct.pack('<HHH', *x) for x in novas) + dados[42:]
+assert vistos == set(E), vistos ^ set(E)
+r.files[i] = n.save()
+# ... e o bônus da vitória: SetVar 0x4009, 100 ou 300 -> 200 ou 600
+i = r.filenames.idOf('a/0/1/2'); n = ndspy.narc.NARC(r.files[i]); b = bytearray(n.files[167])
+for v in (100, 300):
+    a = struct.pack('<HHH', 0x28, 0x4009, v)
+    if b.count(a) != 1: a = struct.pack('<HHH', 0x29, 0x4009, v)
+    assert b.count(a) == 1, (v, b.count(a)); k = b.index(a); struct.pack_into('<H', b, k + 4, 2 * v)
+velho = r.files[i]; assert velho.count(n.files[167]) == 1; r.files[i] = velho.replace(n.files[167], bytes(b))
+s = r.save(); s += b'\xff' * (0x8000000 - len(s)); open(sys.argv[2], 'wb').write(s)
+print({k: hex(v) for k, v in fim.items()}, 'ITCM', hex(len(buf)))
