@@ -59,7 +59,7 @@ O resultado fica em `build/`, com MD5 `d21284d9dab7cd2f90b5173beaa30106`.
 - TMs não se gastam, e HMs podem ser esquecidos e usados no mapa sem que o Pokémon os aprenda;
 - Pokémon selvagens, treinadores e líderes acompanham o nível da equipe;
 - R abre o mapa, e L usa o segundo item registrado;
-- no Pokéathlon, Pedra da Folha e Doce Raro à venda todos os dias e pontos em dobro.
+- no Pokéathlon, pontos em dobro e todos os prêmios à venda todos os dias, sem limite e com escolha da quantidade.
 
 Requisitos: Python 3, `gcc` e os pacotes `ndspy` e `keystone-engine`.
 

@@ -6,7 +6,9 @@ from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB
 EXP, CAPTURA, PESCA = (15, 70), (6, 50), 171   # x1,3 (sobre a divisão por 7), x1,2 (sobre 10), x2/3 no sorteio
 MAIS = 102  # captura: +40 pontos percentuais (102 de 255) na chance final
 ks = Ks(KS_ARCH_ARM, KS_MODE_THUMB)
-def asm(t, a): return bytes(ks.asm(t, a)[0])
+def asm(t, a):
+    o = bytes(ks.asm(t, a)[0])  # o processador do DS só conhece as instruções curtas
+    assert all(h < 0xE800 and h & 0xFF00 != 0xBF00 for h, in struct.iter_unpack('<H', o)), (t, o.hex()); return o
 
 def bl(de, para):
     o = para - (de + 4); assert -0x400000 <= o < 0x400000 and not o & 1
@@ -17,7 +19,7 @@ def blx(de, para):  # destino em ARM
 
 r = ndspy.rom.NintendoDSRom.fromFile(sys.argv[1])
 assert r.idCode == b'IPKE'
-a9, ov = r.loadArm9(), r.loadArm9Overlays([1, 2, 8, 12, 96])
+a9, ov = r.loadArm9(), r.loadArm9Overlays([1, 2, 3, 8, 12, 31, 96])
 princ, itcm = a9.sections[0], a9.sections[1]
 assert itcm.ramAddress == 0x1FF8000 and len(itcm.data) == 0x620
 SDIV, UDIV = 0x20F2998, 0x20F2BA4
@@ -112,6 +114,22 @@ poe('treinador', ['push {r1,r4,r5,r6,r7,lr}', ('bl', 0x20735E8),
     (':', 'f'), 'pop {r1,r4,r5,r6,r7,pc}', ('w', ('m', 0))] + [('w', ('m%d' % k, v)) for k, v in enumerate(mapa)])
 k = fim['treinador'] - 0x1FF8000; k = buf.index(struct.pack('<I', mapa[0]), k)
 struct.pack_into('<I', buf, k - 4, 0x1FF8000 + k)
+# Loja do Atleta, no Domo Pokéathlon: quantas unidades dá para levar. r0 = loja. Devolve 0 para abrir a
+# escolha da quantidade, ou o próximo passo da loja. O limite é o saldo e o espaço: 99 bolotas, 999 do resto.
+ITEM = 0x284  # antes dele, o tipo da loja (0 = comum, 3 = prêmios, 4 = cartões de dados); depois, a quantidade e o máximo
+poe('quantos', ['push {r4,r5,r6,lr}; movs r4,r0', ('lit', (5, 't')), 'adds r5,r4,r5; subs r0,r5,#1; ldrb r0,[r0]; cmp r0,#3', ('beq', 'premio'), 'cmp r0,#1', ('beq', 'velha'), 'cmp r0,#4', ('beq', 'velha'),
+    (':', 'zero'), 'movs r0,#0; pop {r4,r5,r6,pc}', (':', 'velha'), 'movs r0,r4', ('bl', 0x2257CA0), 'pop {r4,r5,r6,pc}',
+    (':', 'premio'), 'ldrh r1,[r5]', ('lit', (0, 'b')), 'subs r1,r1,r0; cmp r1,#6', ('bhi', 'item'),
+    'movs r0,#0x96; lsls r0,r0,#2; ldr r0,[r4,r0]; movs r6,#99', ('bl', 0x2031BA4), ('b', 'resta'),
+    (':', 'item'), 'movs r0,#0x93; lsls r0,r0,#2; ldr r6,[r4,r0]; movs r0,r6; ldrh r1,[r5]; movs r2,#1; movs r3,#11', ('bl', 0x2078384), 'cmp r0,#0', ('beq', 'cheio'),
+    'movs r0,r6; ldrh r1,[r5]; movs r2,#11', ('bl', 0x2078550), ('lit', (6, 'n')),
+    (':', 'resta'), 'subs r6,r6,r0', ('beq', 'cheio'), 'ldrh r0,[r5,#4]; cmp r0,r6', ('bls', 'zero'), 'strh r6,[r5,#4]', ('b', 'zero'),
+    (':', 'cheio'), 'movs r0,#0xa6; lsls r0,r0,#2; movs r1,#12; str r1,[r4,r0]; movs r0,#14; pop {r4,r5,r6,pc}', ('w', ('t', ITEM)), ('w', ('b', 485)), ('w', ('n', 999))])
+# Nessa loja o preço é em pontos: "P" no lugar do "$". r0 = textos, r1 = número do texto, r5 ou r4 = tela da loja
+LETEXTO = 0x200BBA0
+poe('total', ['ldr r2,[r5,#0x14]; movs r3,#32', ('b', 'c'), (':', 'confirma'), 'ldr r2,[r4,#0x14]; movs r3,#13',
+    (':', 'c'), 'adds r2,#255; adds r2,#255; adds r2,#133; ldrb r2,[r2]; cmp r2,#3', ('bne', 'f'), 'movs r1,r3', (':', 'f'), ('lit', (3, 'l')), 'bx r3', ('w', ('l', LETEXTO | 1))])
+fim['confirma'] = fim['total'] + 6
 itcm.data = bytes(buf)
 
 def troca(sec, base, end, antes, rotina):
@@ -134,24 +152,35 @@ def poebytes(sec, base, end, antes, depois):
 poebytes(princ, 0x2000000, 0x20890A8, 'eef7bcff', '0020c046')  # movs r0,#0; nop
 poebytes(princ, 0x2000000, 0x208917A, 'eef753ff', '0020c046')
 poebytes(ov[8], ov[8].ramAddress, 0x221DB72, '014b1847', '00207047')  # movs r0,#0; bx lr
-# Pokéathlon: a Pedra da Folha (item 85, 2500 pontos) à venda todos os dias. Nos dias em que ela não
-# estava na lista, entra no lugar do terceiro apricorn; a quantidade de prêmios não muda.
-APRICORNS = range(485, 492)
-def pedra(tabela):
-    i = tabela - 0x2000000 + 8; d = bytearray(princ.data); item, preco = struct.unpack_from('<HH', d, i)
-    assert item in APRICORNS and preco == 200, (hex(tabela), item, preco)
-    n = i - 8; itens = []
-    while struct.unpack_from('<H', d, n)[0] != 0xFFFF: itens.append(struct.unpack_from('<H', d, n)[0]); n += 4
-    assert 85 not in itens; struct.pack_into('<HH', d, i, 85, 2500); princ.data = bytes(d)
-for t in (0x20FBC82, 0x20FBCD6, 0x20FBCF2, 0x20FBD2A, 0x20FBD46, 0x20FBD62, 0x20FBDB6, 0x20FBDEA, 0x20FBE52, 0x20FBEBA): pedra(t)
-# O Doce Raro (item 50, 2000 pontos) também, no lugar do Leite Moomoo, que se compra na fazenda da Rota 39.
-def doce(tabela):
-    i = tabela - 0x2000000; d = bytearray(princ.data); n = i; itens = []
-    while struct.unpack_from('<H', d, n)[0] != 0xFFFF: itens.append(struct.unpack_from('<H', d, n)[0]); n += 4
-    assert len(itens) in (6, 12) and 85 in itens, hex(tabela)
-    if 50 not in itens: struct.pack_into('<HH', d, i + 4 * itens.index(33), 50, 2000); princ.data = bytes(d)
-for t in (0x20FBC82, 0x20FBCD6, 0x20FBCF2, 0x20FBD2A, 0x20FBD46, 0x20FBD62, 0x20FBD7E,
-          0x20FBDB6, 0x20FBDEA, 0x20FBE1E, 0x20FBE52, 0x20FBE86, 0x20FBEBA, 0x20FBEEE): doce(t)
+# Loja do Atleta: todos os prêmios, todos os dias, sem limite de compra por dia e com escolha da quantidade.
+# Uma lista só ocupa o lugar das antigas de depois da National Dex, e os catorze dias apontam para ela.
+PREMIOS = [(50, 2000), (51, 1000), (23, 500), (33, 100), (93, 1000), (92, 500),           # Doce Raro, PP Up, Restauração, Leite Moomoo, Escama Coração, Pepita
+           (85, 2500), (82, 2500), (84, 2500), (83, 2500), (81, 3000), (80, 3000),        # pedras: Folha, Fogo, Água, Trovão, Lua, Solar
+           (107, 3000), (108, 3000), (109, 3000), (221, 3000), (233, 2500), (235, 2500),  # Brilho, Crepúsculo, Alvorada, Pedra do Rei, Revestimento Metálico, Escama de Dragão
+           *((k, 200) for k in range(485, 492))]                                          # bolotas
+LISTA, DIAS = 0x20FBDB6, 0x210FA04
+d = bytearray(princ.data); antes = {}
+for k in range(14):
+    n, = struct.unpack_from('<I', d, DIAS - 0x2000000 + 4 * k); n -= 0x2000000
+    while d[n:n + 2] != b'\xff\xff': a, b = struct.unpack_from('<HH', d, n); assert antes.setdefault(a, b) == b; n += 4
+assert antes == dict(PREMIOS) and len(antes) == len(PREMIOS), set(antes) ^ set(dict(PREMIOS))
+o = b''.join(struct.pack('<HH', *x) for x in PREMIOS) + struct.pack('<HH', 0xFFFF, 0); assert len(o) <= 7 * 52
+d[LISTA - 0x2000000:LISTA - 0x2000000 + len(o)] = o; d[DIAS - 0x2000000:DIAS - 0x2000000 + 56] = struct.pack('<I', LISTA) * 14; princ.data = bytes(d)
+poebytes(princ, 0x2000000, 0x2031AB8, '034a805a', '00207047')      # "já levou hoje?": sempre não
+def loja(sec):
+    d = bytearray(sec.data); b = sec.ramAddress
+    def poe3(ini, antes, partes, ate=None):
+        o = monta(ini, partes); ate = ate or ini + len(o); assert d[ini - b:ini - b + len(antes) // 2].hex() == antes and ini + len(o) <= ate, (hex(ini), len(o)); d[ini - b:ate - b] = o + b'\xc0\x46' * ((ate - ini - len(o)) // 2)
+    poe3(0x225790E, '0c48285c', ['movs r0,r5', ('bl', 'quantos'), 'cmp r0,#0', ('beq', 'e'), 'pop {r3,r4,r5,pc}', (':', 'e'), ('b', 'x'), (':', 'x')], 0x2257928)
+    poe3(0x2257CCA, 'fd300006', ['cmp r0,#3; beq 0x2257d60; cmp r0,#4; bne 0x2257d3a; mov r8,r8'])
+    poe3(0x2257E0C, '0904', ['mov r8,r8']); poe3(0x2257E10, '090c', ['mov r8,r8'])   # o total pode passar de 65535 pontos
+    poe3(0x2257E34, '08b50c4a', ['push {r3,lr}; movs r3,r0', ('lit', (2, 'b')), 'subs r1,r1,r2; movs r0,#0xa1; lsls r0,r0,#2; adds r0,r3,r0; ldrh r2,[r0,#2]; cmp r1,#6', ('bhi', 'i'),
+        'movs r0,#0x96; lsls r0,r0,#2; ldr r0,[r3,r0]', ('bl', 0x2031B68), 'pop {r3,pc}', (':', 'i'), 'ldrh r1,[r0]; movs r0,#0x93; lsls r0,r0,#2; ldr r0,[r3,r0]; movs r3,#11', ('bl', 0x2078398), 'pop {r3,pc}', ('w', ('b', 485))], 0x2257E6C)
+    poe3(0x2257EC0, 'd9f504fe', ['mov r8,r8; mov r8,r8']); sec.data = bytes(d)
+def tela(sec):
+    troca(sec, sec.ramAddress, 0x225E3F6, 'adf5d3fb', 'total'); troca(sec, sec.ramAddress, 0x225E680, 'adf58efa', 'confirma')
+    poebytes(sec, sec.ramAddress, 0x225E61C, '01290ed8', '01290ed1')
+loja(ov[3]); tela(ov[31])
 # Pontos de Atleta em dobro. O jogo já dobra o prêmio num caso especial; agora dobra sempre.
 i96 = 0x21E7780 - 8 - ov[96].ramAddress
 d = bytearray(ov[96].data); j = d.index(bytes.fromhex('0a28'), i96); assert j - i96 < 16 and d[j + 3] == 0xD1, d[i96:i96 + 24].hex()
@@ -271,6 +300,9 @@ r.files[ov[8].fileID] = ov[8].save(compress=True); cc.compress = lambda d, isArm
 r.files[ov[1].fileID] = ov[1].save(compress=True); cc.compress = lambda d, isArm9=False: comprime(bytes(d), 42964, 0)
 r.files[ov[2].fileID] = ov[2].save(compress=True); cc.compress = lambda d, isArm9=False: comprime(bytes(d), 162464, 0)
 r.files[ov[12].fileID] = ov[12].save(compress=True)
+for k in (3, 31):
+    cc.compress = lambda d, isArm9=False, T=len(r.files[ov[k].fileID]): comprime(bytes(d), T, 0)
+    r.files[ov[k].fileID] = ov[k].save(compress=True)
 T96 = len(r.files[ov[96].fileID])
 cc.compress = lambda d, isArm9=False: comprime(bytes(d), T96, 0)
 r.files[ov[96].fileID] = ov[96].save(compress=ov[96].compressed)
@@ -309,5 +341,17 @@ for v in (100, 300):
     if b.count(a) != 1: a = struct.pack('<HHH', 0x29, 0x4009, v)
     assert b.count(a) == 1, (v, b.count(a)); k = b.index(a); struct.pack_into('<H', b, k + 4, 2 * v)
 velho = r.files[i]; assert velho.count(n.files[167]) == 1; r.files[i] = velho.replace(n.files[167], bytes(b))
+# A pergunta da loja com o preço em pontos: o texto 14, com "P" no lugar do "$", entra no 13, que é só de espaços.
+i = r.filenames.idOf('a/0/2/7'); velho = r.files[i]; f = ndspy.narc.NARC(velho).files[435]; b = bytearray(f); chave = struct.unpack_from('<H', b, 2)[0]
+def texto(t, novo=None):
+    q = (chave * 0x2FD * (t + 1)) & 0xFFFF; q |= q << 16; p, l = (v ^ q for v in struct.unpack_from('<II', b, 4 + t * 8)); x = (0x91BD3 * (t + 1)) & 0xFFFF; o = []
+    if novo is not None: assert len(novo) <= l; novo = novo + [0xFFFF] * (l - len(novo))
+    for k in range(l):
+        if novo is not None: struct.pack_into('<H', b, p + 2 * k, novo[k] ^ x)
+        o.append(struct.unpack_from('<H', b, p + 2 * k)[0] ^ x); x = (x + 0x493D) & 0xFFFF
+    return o
+q, p = texto(14), texto(19)[-2]; assert set(texto(13)[:-1]) == {0x1DE} and texto(18)[0] in q
+q.remove(texto(18)[0]); k = len(q) - q[::-1].index(0xFFFE) + 5 - 1; q.insert(k, p); texto(13, q)
+assert velho.count(f) == 1; r.files[i] = velho.replace(f, bytes(b))
 s = r.save(); s += b'\xff' * (0x8000000 - len(s)); open(sys.argv[2], 'wb').write(s)
 print({k: hex(v) for k, v in fim.items()}, 'ITCM', hex(len(buf)))
