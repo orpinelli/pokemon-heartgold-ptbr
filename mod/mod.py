@@ -71,8 +71,8 @@ poe('campo', ['push {r4,r5,r6,lr}; movs r4,r0; movs r5,r1', ('bl', 0x21E6AF4), '
     'str r5,[r4]; movs r0,r4', ('lit', (1, 'm')), 'movs r2,#0', ('bl', 0x20658B8), 'movs r0,#2', ('b', 'sai'),
     (':', 'zero'), 'movs r0,#0', (':', 'sai'), 'pop {r4,r5,r6,pc}',
     ('w', ('g', GSYS_NOVAS)), ('w', ('m', fim['abremapa'] | 1))])
-# Pokémon selvagens acompanham a equipe: nível entre 50% e pouco mais de 60% do mais forte dela,
-# e nunca abaixo do nível original. Para 40: de 20 a 25. Entra no lugar da criação do selvagem.
+# A primeira versão desta rotina; fica aqui só para as outras não mudarem de lugar (os saves
+# instantâneos guardam a memória do jogo).
 poe('nivel', ['push {r0,r1,r2,r3,r4,r5,r6,lr}', ('bl', 0x20272B0), ('bl', 0x2074904), 'movs r4,r0; movs r5,#0; movs r6,#0',
     (':', 'l'), 'movs r0,r4', ('bl', 0x2074640), 'cmp r5,r0', ('bge', 'f'), 'movs r0,r4; movs r1,r5', ('bl', 0x2074644),
     f'movs r1,#{NIVEL_MON}; movs r2,#0', ('bl', 0x206E540), 'cmp r0,r6', ('bls', 'p'), 'movs r6,r0', (':', 'p'), 'adds r5,r5,#1', ('b', 'l'),
@@ -83,6 +83,35 @@ poe('nivel', ['push {r0,r1,r2,r3,r4,r5,r6,lr}', ('bl', 0x20272B0), ('bl', 0x2074
 poe('segundo', ['push {r3,lr}; ldr r1,[sp,#8]; movs r0,#2; lsls r0,r0,#8; tst r1,r0', ('beq', 'f'), 'ldr r0,[sp,#0xc]; cmp r0,#0', ('beq', 'f'),
     'movs r0,r4', ('bl', 0x21F6B10), 'cmp r0,#1', ('bne', 'f'), 'movs r1,#10; movs r0,r4; adds r0,#0xd0; strh r1,[r0]',
     (':', 'f'), 'movs r0,r4; adds r0,#0xd0; pop {r3,pc}'])
+# Quem o jogador enfrenta acompanha a equipe dele. Tudo parte do nível do mais forte dela.
+poe('maior', ['push {r4,r5,r6,lr}', ('bl', 0x20272B0), ('bl', 0x2074904), 'movs r4,r0; movs r5,#0; movs r6,#0',
+    (':', 'l'), 'movs r0,r4', ('bl', 0x2074640), 'cmp r5,r0', ('bge', 'f'), 'movs r0,r4; movs r1,r5', ('bl', 0x2074644),
+    f'movs r1,#{NIVEL_MON}; movs r2,#0', ('bl', 0x206E540), 'cmp r0,r6', ('bls', 'p'), 'movs r6,r0', (':', 'p'), 'adds r5,r5,#1', ('b', 'l'),
+    (':', 'f'), 'movs r0,r6; pop {r4,r5,r6,pc}'])
+# Selvagens: de 70% a pouco mais de 80% dele, e nunca abaixo do nível original. Para 50: de 35 a 41.
+# Entra no lugar da criação do selvagem.
+poe('selvagem', ['push {r0,r1,r2,r3,r4,r5,r6,lr}', ('bl', 'maior'), 'movs r6,r0', ('bl', 0x201FD44), 'lsrs r1,r6,#3; adds r1,r1,#1', ('blx', UDIV),
+    'movs r0,#45; muls r6,r0; lsrs r6,r6,#6; adds r6,r6,r1; ldr r0,[sp,#4]; cmp r6,r0', ('bls', 'k'), 'str r6,[sp,#4]',
+    (':', 'k'), 'ldr r0,[sp,#0x1c]; mov lr,r0', ('lit', (0, 'c')), 'mov r12,r0; pop {r0,r1,r2,r3,r4,r5,r6}; add sp,#4; bx r12', ('w', ('c', 0x2247A18 | 1))])
+# Treinadores: o mais forte de cada um sobe para 60% do nível dele, ou 80% no caso dos chefes, e os
+# outros sobem junto, com a mesma diferença de antes. Quem já era mais forte fica como é.
+# Entra no lugar da leitura da equipe do treinador: r4 = batalha, r7 = 4 x quem luta, r1 = onde ler.
+COMUM, CHEFE = 60, 80
+CHEFES = [0, 1, 23, 66, 67, 70, 72, 73, 74, 75, 76, 86, 87, 88, 89, 98, 103, 104, 105, 106, 107, 108, 109, 110, 112, 114, 116, 117, 118, 123, 124]
+mapa = [sum(1 << c % 32 for c in CHEFES if c // 32 == k) for k in range(8)]
+poe('treinador', ['push {r1,r4,r5,r6,r7,lr}', ('bl', 0x20735E8),
+    'lsrs r0,r7,#2; movs r1,#0x34; muls r0,r1; adds r0,#0x28; adds r7,r4,r0', ('bl', 'maior'), 'movs r6,r0',
+    'ldrb r1,[r7,#1]; lsrs r2,r1,#5; lsls r2,r2,#2', ('lit', (3, 'm')), 'ldr r2,[r3,r2]; movs r3,#31; ands r1,r3; lsrs r2,r1',
+    f'movs r0,r6; movs r3,#{COMUM}; movs r1,#1; tst r2,r1', ('beq', 'c'), f'movs r3,#{CHEFE}', (':', 'c'), 'muls r0,r3; movs r1,#100', ('blx', UDIV), 'movs r6,r0',
+    # tamanho de cada um na lista: 8, mais 8 com golpes próprios, mais 2 com item
+    'ldrb r0,[r7]; movs r1,#1; ands r1,r0; lsls r1,r1,#3; movs r2,#2; ands r2,r0; adds r5,r1,r2; adds r5,#8',
+    'ldr r1,[sp]; ldrb r2,[r7,#3]; movs r3,#0',
+    (':', 't'), 'cmp r2,#0', ('beq', 'u'), 'ldrh r0,[r1,#2]; cmp r0,r3', ('bls', 's'), 'movs r3,r0', (':', 's'), 'adds r1,r1,r5; subs r2,r2,#1', ('b', 't'),
+    (':', 'u'), 'subs r6,r6,r3', ('bls', 'f'), 'ldr r1,[sp]; ldrb r2,[r7,#3]',
+    (':', 'l'), 'cmp r2,#0', ('beq', 'f'), 'ldrh r0,[r1,#2]; adds r0,r0,r6; strh r0,[r1,#2]; adds r1,r1,r5; subs r2,r2,#1', ('b', 'l'),
+    (':', 'f'), 'pop {r1,r4,r5,r6,r7,pc}', ('w', ('m', 0))] + [('w', ('m%d' % k, v)) for k, v in enumerate(mapa)])
+k = fim['treinador'] - 0x1FF8000; k = buf.index(struct.pack('<I', mapa[0]), k)
+struct.pack_into('<I', buf, k - 4, 0x1FF8000 + k)
 itcm.data = bytes(buf)
 
 def troca(sec, base, end, antes, rotina):
@@ -93,7 +122,8 @@ troca(princ, 0x2000000, 0x203E270, 'a8f140fc', 'campo')
 troca(princ, 0x2000000, 0x20825A0, 'f5f740fd', 'tm')
 troca(ov[1], ov[1].ramAddress, 0x21E6992, '201cd030', 'segundo')
 troca(ov[2], ov[2].ramAddress, 0x2246FC8, 'abf6e6ec', 'pesca')
-troca(ov[2], ov[2].ramAddress, 0x2247D96, 'fff73ffe', 'nivel')
+troca(ov[2], ov[2].ramAddress, 0x2247D96, 'fff73ffe', 'selvagem')
+troca(princ, 0x2000000, 0x207363A, 'fff7d5ff', 'treinador')
 troca(ov[12], ov[12].ramAddress, 0x223E792, 'b4f602e9', 'exp')
 troca(ov[12], ov[12].ramAddress, 0x2247564, 'abf61eeb', 'captura')
 # Golpes de HM podem ser esquecidos como qualquer outro: na mochila, ao subir de nível e na batalha.

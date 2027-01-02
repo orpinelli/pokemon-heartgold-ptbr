@@ -57,7 +57,7 @@ O resultado fica em `build/`, com MD5 `d21284d9dab7cd2f90b5173beaa30106`.
 - evoluções por troca também acontecem por nível;
 - captura e pesca mais fáceis;
 - TMs não se gastam, e HMs podem ser esquecidos e usados no mapa sem que o Pokémon os aprenda;
-- Pokémon selvagens acompanham o nível da equipe;
+- Pokémon selvagens, treinadores e líderes acompanham o nível da equipe;
 - R abre o mapa, e L usa o segundo item registrado;
 - no Pokéathlon, Pedra da Folha à venda todos os dias e pontos em dobro.
 
