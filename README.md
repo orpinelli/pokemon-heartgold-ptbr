@@ -59,7 +59,8 @@ O resultado fica em `build/`, com MD5 `d21284d9dab7cd2f90b5173beaa30106`.
 - TMs não se gastam, e HMs podem ser esquecidos e usados no mapa sem que o Pokémon os aprenda;
 - Pokémon selvagens, treinadores e líderes acompanham o nível da equipe;
 - R abre o mapa, e L usa o segundo item registrado;
-- no Pokéathlon, pontos em dobro e todos os prêmios à venda todos os dias, sem limite e com escolha da quantidade.
+- no Pokéathlon, quatro vezes mais pontos para quem fica em primeiro e nenhum para os outros; todos os prêmios, e mais as vitaminas, à venda todos os dias, sem limite e com escolha da quantidade;
+- treino sem teto: batalhas e vitaminas levam cada atributo até o máximo que a espécie e a natureza permitem, e cada vitamina vale por cinco.
 
 Requisitos: Python 3, `gcc` e os pacotes `ndspy` e `keystone-engine`.
 

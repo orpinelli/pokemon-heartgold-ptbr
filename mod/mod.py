@@ -130,6 +130,12 @@ LETEXTO = 0x200BBA0
 poe('total', ['ldr r2,[r5,#0x14]; movs r3,#32', ('b', 'c'), (':', 'confirma'), 'ldr r2,[r4,#0x14]; movs r3,#13',
     (':', 'c'), 'adds r2,#255; adds r2,#255; adds r2,#133; ldrb r2,[r2]; cmp r2,#3', ('bne', 'f'), 'movs r1,r3', (':', 'f'), ('lit', (3, 'l')), 'bx r3', ('w', ('l', LETEXTO | 1))])
 fim['confirma'] = fim['total'] + 6
+# Treino sem teto: cada atributo vai até 255 pontos de esforço, sem limite na soma, e o talento de nascença
+# (0 a 31) sobe junto, até 1/8 do esforço. Com 255, o atributo é o maior que a espécie e a natureza permitem.
+# Entra no lugar de SetMonData(mon, 13 + atributo, &esforço), na batalha e nos itens.
+SMD = 0x206EC40
+poe('esforco', ['push {r4,r5,r6,lr}; sub sp,#8; movs r4,r0; movs r5,r1; movs r6,r2', ('bl', SMD), 'ldrb r6,[r6]; lsrs r6,r6,#3; adds r5,#57; movs r0,r4; movs r1,r5; movs r2,#0', ('bl', 0x206E540),
+    'cmp r0,r6', ('bhs', 'f'), 'str r6,[sp]; movs r0,r4; movs r1,r5; mov r2,sp', ('bl', SMD), (':', 'f'), 'add sp,#8; pop {r4,r5,r6,pc}'])
 itcm.data = bytes(buf)
 
 def troca(sec, base, end, antes, rotina):
@@ -154,7 +160,9 @@ poebytes(princ, 0x2000000, 0x208917A, 'eef753ff', '0020c046')
 poebytes(ov[8], ov[8].ramAddress, 0x221DB72, '014b1847', '00207047')  # movs r0,#0; bx lr
 # Loja do Atleta: todos os prêmios, todos os dias, sem limite de compra por dia e com escolha da quantidade.
 # Uma lista só ocupa o lugar das antigas de depois da National Dex, e os catorze dias apontam para ela.
+VITAMINAS = (45, 46, 47, 49, 52, 48)  # estas não eram prêmios; 1000 pontos cada
 PREMIOS = [(50, 2000), (51, 1000), (23, 500), (33, 100), (93, 1000), (92, 500),           # Doce Raro, PP Up, Restauração, Leite Moomoo, Escama Coração, Pepita
+           *((k, 1000) for k in VITAMINAS),                                               # PS Up, Proteína, Ferro, Cálcio, Zinco, Carbono
            (85, 2500), (82, 2500), (84, 2500), (83, 2500), (81, 3000), (80, 3000),        # pedras: Folha, Fogo, Água, Trovão, Lua, Solar
            (107, 3000), (108, 3000), (109, 3000), (221, 3000), (233, 2500), (235, 2500),  # Brilho, Crepúsculo, Alvorada, Pedra do Rei, Revestimento Metálico, Escama de Dragão
            *((k, 200) for k in range(485, 492))]                                          # bolotas
@@ -163,7 +171,7 @@ d = bytearray(princ.data); antes = {}
 for k in range(14):
     n, = struct.unpack_from('<I', d, DIAS - 0x2000000 + 4 * k); n -= 0x2000000
     while d[n:n + 2] != b'\xff\xff': a, b = struct.unpack_from('<HH', d, n); assert antes.setdefault(a, b) == b; n += 4
-assert antes == dict(PREMIOS) and len(antes) == len(PREMIOS), set(antes) ^ set(dict(PREMIOS))
+assert antes == {k: v for k, v in PREMIOS if k not in VITAMINAS} and len(antes) + 6 == len(PREMIOS)
 o = b''.join(struct.pack('<HH', *x) for x in PREMIOS) + struct.pack('<HH', 0xFFFF, 0); assert len(o) <= 7 * 52
 d[LISTA - 0x2000000:LISTA - 0x2000000 + len(o)] = o; d[DIAS - 0x2000000:DIAS - 0x2000000 + 56] = struct.pack('<I', LISTA) * 14; princ.data = bytes(d)
 poebytes(princ, 0x2000000, 0x2031AB8, '034a805a', '00207047')      # "já levou hoje?": sempre não
@@ -181,10 +189,21 @@ def tela(sec):
     troca(sec, sec.ramAddress, 0x225E3F6, 'adf5d3fb', 'total'); troca(sec, sec.ramAddress, 0x225E680, 'adf58efa', 'confirma')
     poebytes(sec, sec.ramAddress, 0x225E61C, '01290ed8', '01290ed1')
 loja(ov[3]); tela(ov[31])
-# Pontos de Atleta em dobro. O jogo já dobra o prêmio num caso especial; agora dobra sempre.
-i96 = 0x21E7780 - 8 - ov[96].ramAddress
-d = bytearray(ov[96].data); j = d.index(bytes.fromhex('0a28'), i96); assert j - i96 < 16 and d[j + 3] == 0xD1, d[i96:i96 + 24].hex()
-d[j + 2:j + 4] = b'\xc0\x46'; ov[96].data = bytes(d); print('dobro em', hex(ov[96].ramAddress + j + 2))
+d = bytearray(princ.data)
+for e, r_ in ((0x2090034, 5), (0x20900A0, 0), (0x209010C, 0), (0x209017A, 0), (0x20901E8, 0), (0x2090254, 7), (0x2090A96, 0), (0x2090ABC, 0)):  # cmp rN,#100 -> #255
+    i = e - 0x2000000; assert d[i] == 100 and d[i + 1] == 0x28 | r_; d[i] = 255
+assert d[0x90AC0:0x90AC2].hex() == '6420'; d[0x90AC0] = 255
+for e in (0x20902B4, 0x2090AD8): i = e - 0x2000000; assert struct.unpack_from('<I', d, i)[0] == 510, hex(e); struct.pack_into('<I', d, i, 6 * 255 + 1)
+princ.data = bytes(d)
+for e, a in ((0x20905D0, 'def736fb'), (0x2090630, 'def706fb'), (0x2090690, 'def7d6fa'), (0x20906F0, 'def7a6fa'), (0x2090750, 'def776fa'), (0x20907B0, 'def746fa')): troca(princ, 0x2000000, e, a, 'esforco')
+troca(ov[12], ov[12].ramAddress, 0x2246584, '28f65cfb', 'esforco'); poebytes(ov[12], ov[12].ramAddress, 0x22465A4, 'fe010000', 'fb050000')
+# Pontos de Atleta do campeonato: quem fica em primeiro ganha quatro vezes a pontuação; nas outras
+# colocações, nada. r4 = resultado (+0x1D0, bit 0 = primeiro lugar; +0x1D2 = pontuação); r7 = pontos ganhos.
+def pontos(sec):
+    d = bytearray(sec.data); i = 0x21E7774 - sec.ramAddress; assert d[i:i + 16].hex() == '275a26302858007b0a2801d17804070c', d[i:i + 16].hex()
+    o = asm('ldrh r7,[r4,r0]; subs r0,#2; ldrh r0,[r4,r0]; lsls r0,r0,#31; asrs r0,r0,#31; ands r7,r0; lsls r7,r7,#2; mov r8,r8', 0x21E7774)
+    assert len(o) == 16; d[i:i + 16] = o; sec.data = bytes(d)
+pontos(ov[96])
 # O código é comprimido com a melhor divisão possível e ajustado ao tamanho de sempre.
 # Assim nenhum arquivo muda de lugar na ROM, e os saves instantâneos antigos continuam valendo.
 import ctypes, os, subprocess, tempfile, ndspy.codeCompression as cc
@@ -334,13 +353,19 @@ for sp, dados in enumerate(n.files):
     n.files[sp] = b''.join(struct.pack('<HHH', *x) for x in novas) + dados[42:]
 assert vistos == set(E), vistos ^ set(E)
 r.files[i] = n.save()
-# ... e o bônus da vitória: SetVar 0x4009, 100 ou 300 -> 200 ou 600
+# ... e o bônus da vitória, também quatro vezes: SetVar 0x4009, 100 ou 300 -> 400 ou 1200
 i = r.filenames.idOf('a/0/1/2'); n = ndspy.narc.NARC(r.files[i]); b = bytearray(n.files[167])
 for v in (100, 300):
     a = struct.pack('<HHH', 0x28, 0x4009, v)
     if b.count(a) != 1: a = struct.pack('<HHH', 0x29, 0x4009, v)
-    assert b.count(a) == 1, (v, b.count(a)); k = b.index(a); struct.pack_into('<H', b, k + 4, 2 * v)
+    assert b.count(a) == 1, (v, b.count(a)); k = b.index(a); struct.pack_into('<H', b, k + 4, 4 * v)
 velho = r.files[i]; assert velho.count(n.files[167]) == 1; r.files[i] = velho.replace(n.files[167], bytes(b))
+# As vitaminas dão 50 pontos de esforço em vez de 10: seis completam um atributo.
+i = r.filenames.idOf('a/0/1/7'); b = bytearray(r.files[i]); dados = b.index(b'GMIF') + 8
+for item, campo in zip(VITAMINAS, (0, 1, 2, 4, 5, 3)):
+    k = dados + struct.unpack_from('<I', b, 28 + 8 * item)[0]; assert b[k:k + 2] == b'\x48\x26' and b[k + 21:k + 27] == bytes(10 * (c == campo) for c in range(6)), item
+    b[k + 21 + campo] = 50
+r.files[i] = bytes(b)
 # A pergunta da loja com o preço em pontos: o texto 14, com "P" no lugar do "$", entra no 13, que é só de espaços.
 i = r.filenames.idOf('a/0/2/7'); velho = r.files[i]; f = ndspy.narc.NARC(velho).files[435]; b = bytearray(f); chave = struct.unpack_from('<H', b, 2)[0]
 def texto(t, novo=None):
