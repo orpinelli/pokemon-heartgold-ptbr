@@ -144,6 +144,14 @@ def pedra(tabela):
     while struct.unpack_from('<H', d, n)[0] != 0xFFFF: itens.append(struct.unpack_from('<H', d, n)[0]); n += 4
     assert 85 not in itens; struct.pack_into('<HH', d, i, 85, 2500); princ.data = bytes(d)
 for t in (0x20FBC82, 0x20FBCD6, 0x20FBCF2, 0x20FBD2A, 0x20FBD46, 0x20FBD62, 0x20FBDB6, 0x20FBDEA, 0x20FBE52, 0x20FBEBA): pedra(t)
+# O Doce Raro (item 50, 2000 pontos) também, no lugar do Leite Moomoo, que se compra na fazenda da Rota 39.
+def doce(tabela):
+    i = tabela - 0x2000000; d = bytearray(princ.data); n = i; itens = []
+    while struct.unpack_from('<H', d, n)[0] != 0xFFFF: itens.append(struct.unpack_from('<H', d, n)[0]); n += 4
+    assert len(itens) in (6, 12) and 85 in itens, hex(tabela)
+    if 50 not in itens: struct.pack_into('<HH', d, i + 4 * itens.index(33), 50, 2000); princ.data = bytes(d)
+for t in (0x20FBC82, 0x20FBCD6, 0x20FBCF2, 0x20FBD2A, 0x20FBD46, 0x20FBD62, 0x20FBD7E,
+          0x20FBDB6, 0x20FBDEA, 0x20FBE1E, 0x20FBE52, 0x20FBE86, 0x20FBEBA, 0x20FBEEE): doce(t)
 # Pontos de Atleta em dobro. O jogo já dobra o prêmio num caso especial; agora dobra sempre.
 i96 = 0x21E7780 - 8 - ov[96].ramAddress
 d = bytearray(ov[96].data); j = d.index(bytes.fromhex('0a28'), i96); assert j - i96 < 16 and d[j + 3] == 0xD1, d[i96:i96 + 24].hex()
